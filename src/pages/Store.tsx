@@ -16,16 +16,30 @@ import {
   MessageCircle,
 } from 'lucide-react';
 
-type DinoOption = '1 Macho' | '1 Fêmea' | '1 Casal (Macho + Fêmea)';
+type DinoSex = 'Macho' | 'Fêmea';
+
+interface DinoSelection {
+  quantity: 1 | 2;
+  sex: DinoSex;
+}
 
 interface CartItem {
   product: Product;
   quantity: number;
-  dinoOption?: DinoOption;
+  dinoSex?: DinoSex;
 }
 
 const STORE_WHATSAPP = '5512981862927';
 const CATEGORIES = ['Todos', 'Dinos', 'Blueprints', 'Recursos', 'Estruturas'];
+
+function isDinoProduct(product: Product) {
+  const cat = product.category?.trim().toLowerCase() || '';
+  return cat === 'dinos' || cat === 'dino';
+}
+
+function getDinoLabel(quantity: number, sex: DinoSex = 'Macho') {
+  return quantity === 2 ? 'Casal (1 Macho + 1 Fêmea)' : `1 ${sex}`;
+}
 
 export function Store() {
   const { user, profile } = useAuth();
@@ -36,8 +50,8 @@ export function Store() {
   const [selectedCategory, setSelectedCategory] = useState('Todos');
   const [search, setSearch] = useState('');
 
-  // Guarda a opção escolhida em cada card de Dino (padrão: '1 Macho')
-  const [selectedDinoOptions, setSelectedDinoOptions] = useState<Record<number, DinoOption>>({});
+  // Seleção de quantidade (1 ou 2) e sexo (quando quantidade = 1) por card de dino
+  const [selectedDinos, setSelectedDinos] = useState<Record<number, DinoSelection>>({});
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -62,44 +76,63 @@ export function Store() {
     setLoading(false);
   }
 
-  function getDinoOption(productId: number): DinoOption {
-    return selectedDinoOptions[productId] || '1 Macho';
+  function getDinoSelection(product: Product): DinoSelection {
+    const saved = selectedDinos[product.id];
+    const sex: DinoSex = saved?.sex || 'Macho';
+    const quantity: 1 | 2 = saved?.quantity === 2 && product.stock >= 2 ? 2 : 1;
+    return { quantity, sex };
   }
 
-  function handleSelectDinoOption(productId: number, option: DinoOption) {
-    setSelectedDinoOptions((prev) => ({ ...prev, [productId]: option }));
+  function setDinoQuantity(productId: number, quantity: 1 | 2) {
+    setSelectedDinos((prev) => ({
+      ...prev,
+      [productId]: { sex: prev[productId]?.sex || 'Macho', quantity },
+    }));
+  }
+
+  function setDinoSex(productId: number, sex: DinoSex) {
+    setSelectedDinos((prev) => ({
+      ...prev,
+      [productId]: { quantity: prev[productId]?.quantity || 1, sex },
+    }));
   }
 
   function addToCart(product: Product) {
-    const isDino = product.category === 'Dinos';
+    if (isDinoProduct(product)) {
+      const selection = getDinoSelection(product);
+      if (product.stock < selection.quantity) {
+        alert(`Estoque insuficiente. Disponível: ${product.stock}.`);
+        return;
+      }
 
-    if (isDino) {
-      const option = getDinoOption(product.id);
-      const qtyNeeded = option === '1 Casal (Macho + Fêmea)' ? 2 : 1;
+      const existing = cart.find((item) => item.product.id === product.id);
+      const sameSelection =
+        existing &&
+        existing.quantity === selection.quantity &&
+        (selection.quantity === 2 || existing.dinoSex === selection.sex);
 
-      if (product.stock < qtyNeeded) {
-        alert(`Estoque insuficiente para "${option}". Disponível: ${product.stock}.`);
+      if (sameSelection) {
+        setIsCartOpen(true);
         return;
       }
 
       setCart((prev) => {
-        const existingIndex = prev.findIndex((item) => item.product.id === product.id);
-        // Se o dino já está no carrinho, substitui pela nova escolha (respeitando o limite de 1 macho, 1 fêmea ou 1 casal)
-        if (existingIndex !== -1) {
-          const updated = [...prev];
-          updated[existingIndex] = {
-            product,
-            quantity: qtyNeeded,
-            dinoOption: option,
-          };
-          return updated;
+        if (prev.some((item) => item.product.id === product.id)) {
+          return prev.map((item) =>
+            item.product.id === product.id
+              ? { ...item, quantity: selection.quantity, dinoSex: selection.sex }
+              : item
+          );
         }
-        return [...prev, { product, quantity: qtyNeeded, dinoOption: option }];
+        return [
+          ...prev,
+          { product, quantity: selection.quantity, dinoSex: selection.sex },
+        ];
       });
       return;
     }
 
-    // Lógica normal para itens que não são Dinos (Recursos, Blueprints, Estruturas)
+    // Demais categorias (sem trava de 2 unidades)
     setCart((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
@@ -119,14 +152,28 @@ export function Store() {
       prev
         .map((item) => {
           if (item.product.id !== productId) return item;
-          // Dinos não podem ter quantidade alterada livremente pelo + / -
-          if (item.product.category === 'Dinos') return item;
-
+          const isDino = isDinoProduct(item.product);
+          const maxAllowed = isDino ? Math.min(2, item.product.stock) : item.product.stock;
           const nextQty = item.quantity + delta;
-          if (nextQty > item.product.stock) return item;
-          return { ...item, quantity: nextQty };
+
+          if (nextQty > maxAllowed) return item;
+          if (nextQty <= 0) return { ...item, quantity: 0 };
+
+          return {
+            ...item,
+            quantity: nextQty,
+            dinoSex: isDino ? item.dinoSex || 'Macho' : undefined,
+          };
         })
         .filter((item) => item.quantity > 0)
+    );
+  }
+
+  function updateCartDinoSex(productId: number, sex: DinoSex) {
+    setCart((prev) =>
+      prev.map((item) =>
+        item.product.id === productId ? { ...item, dinoSex: sex } : item
+      )
     );
   }
 
@@ -142,6 +189,14 @@ export function Store() {
     }
     if (cart.length === 0) return;
 
+    const invalidDino = cart.find(
+      (item) => isDinoProduct(item.product) && item.quantity > 2
+    );
+    if (invalidDino) {
+      alert(`O limite para ${invalidDino.product.name} é de até 2 unidades (1 casal).`);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = cart.map((item) => ({
@@ -149,10 +204,9 @@ export function Store() {
         quantity: item.quantity,
       }));
 
-      // Inclui a especificação de sexo/casal junto às informações de entrega para o ADM visualizar no painel
       const dinoSpecs = cart
-        .filter((i) => i.dinoOption)
-        .map((i) => `${i.product.name}: ${i.dinoOption}`)
+        .filter((i) => isDinoProduct(i.product))
+        .map((i) => `${i.product.name}: ${getDinoLabel(i.quantity, i.dinoSex)}`)
         .join(' | ');
 
       const fullDeliveryInfo = dinoSpecs
@@ -168,7 +222,9 @@ export function Store() {
 
       const itemsList = cart
         .map((i) => {
-          const specLabel = i.dinoOption ? ` [${i.dinoOption}]` : '';
+          const specLabel = isDinoProduct(i.product)
+            ? ` [${getDinoLabel(i.quantity, i.dinoSex)}]`
+            : '';
           return `• ${i.quantity}x ${i.product.name}${specLabel} — ${(
             i.product.price * i.quantity
           ).toLocaleString('pt-BR')} ${i.product.currency}`;
@@ -207,7 +263,8 @@ export function Store() {
 
   const filteredProducts = products.filter((p) => {
     const matchesCategory =
-      selectedCategory === 'Todos' || p.category === selectedCategory;
+      selectedCategory === 'Todos' ||
+      p.category?.trim().toLowerCase() === selectedCategory.toLowerCase();
     const matchesSearch =
       p.name.toLowerCase().includes(search.toLowerCase()) ||
       (p.description && p.description.toLowerCase().includes(search.toLowerCase()));
@@ -223,7 +280,7 @@ export function Store() {
           Escolha sua próxima criatura
         </h1>
         <p className="text-[#b8b3a5] m-0 text-sm sm:text-base">
-          Escolha o Dino (1 Macho, 1 Fêmea ou 1 Casal), equipamento ou recurso e faça sua encomenda.
+          Escolha 1 dino (Macho ou Fêmea) ou 2 (Casal), equipamento ou recurso e faça sua encomenda.
         </p>
       </div>
 
@@ -242,6 +299,7 @@ export function Store() {
         <div className="flex gap-2 overflow-x-auto pb-1 md:pb-0">
           {CATEGORIES.map((cat) => (
             <button
+              type="button"
               key={cat}
               onClick={() => setSelectedCategory(cat)}
               className={
@@ -269,15 +327,21 @@ export function Store() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
           {filteredProducts.map((product) => {
-            const isDino = product.category === 'Dinos';
+            const isDino = isDinoProduct(product);
             const cartEntry = cart.find((i) => i.product.id === product.id);
             const inCart = cartEntry?.quantity || 0;
             const outOfStock = product.stock === 0;
 
-            const currentOption = getDinoOption(product.id);
-            const neededForSelected =
-              isDino && currentOption === '1 Casal (Macho + Fêmea)' ? 2 : 1;
-            const insufficientForOption = isDino && product.stock < neededForSelected;
+            const selection = getDinoSelection(product);
+            const sameSelectionInCart =
+              isDino &&
+              cartEntry &&
+              cartEntry.quantity === selection.quantity &&
+              (selection.quantity === 2 || cartEntry.dinoSex === selection.sex);
+
+            const displayedPrice = isDino
+              ? product.price * selection.quantity
+              : product.price;
 
             return (
               <article
@@ -315,13 +379,7 @@ export function Store() {
                   </h3>
 
                   <div className="text-[#d5b36b] text-[21px] font-extrabold">
-                    {product.price.toLocaleString('pt-BR')} {product.currency}
-                    {isDino && (
-                      <span className="text-xs font-normal text-[#b8b3a5] block">
-                        (por unidade • Casal ={' '}
-                        {(product.price * 2).toLocaleString('pt-BR')} {product.currency})
-                      </span>
-                    )}
+                    {displayedPrice.toLocaleString('pt-BR')} {product.currency}
                   </div>
 
                   {product.description && (
@@ -330,43 +388,86 @@ export function Store() {
                     </div>
                   )}
 
-                  {/* Seletor exclusivo para Dinos: 1 Macho, 1 Fêmea ou 1 Casal */}
+                  {/* Seletor 1 (Macho/Fêmea) ou 2 (Casal) */}
                   {isDino && !outOfStock && (
-                    <div className="mt-3">
-                      <label className="block text-[11px] font-semibold text-[#e3d6b8] mb-1">
-                        Opção (máx. 1 casal por dino):
-                      </label>
-                      <select
-                        value={currentOption}
-                        onChange={(e) =>
-                          handleSelectDinoOption(product.id, e.target.value as DinoOption)
-                        }
-                        className="ancestral-input !py-2 !px-2.5 text-xs"
-                      >
-                        <option value="1 Macho">1 Macho (1 un.)</option>
-                        <option value="1 Fêmea">1 Fêmea (1 un.)</option>
-                        <option value="1 Casal (Macho + Fêmea)" disabled={product.stock < 2}>
-                          1 Casal — Macho + Fêmea (2 un.)
-                        </option>
-                      </select>
+                    <div className="mt-3 space-y-2">
+                      <div>
+                        <span className="block text-[11px] font-semibold text-[#e3d6b8] mb-1">
+                          Quantidade
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDinoQuantity(product.id, 1)}
+                            className={`text-xs !py-1.5 !px-2 ${
+                              selection.quantity === 1 ? 'btn-gold' : 'btn-secondary'
+                            }`}
+                          >
+                            1 un.
+                          </button>
+                          <button
+                            type="button"
+                            disabled={product.stock < 2}
+                            onClick={() => setDinoQuantity(product.id, 2)}
+                            className={`text-xs !py-1.5 !px-2 disabled:opacity-40 disabled:cursor-not-allowed ${
+                              selection.quantity === 2 ? 'btn-gold' : 'btn-secondary'
+                            }`}
+                          >
+                            2 (Casal)
+                          </button>
+                        </div>
+                      </div>
+
+                      {selection.quantity === 1 ? (
+                        <div>
+                          <span className="block text-[11px] font-semibold text-[#e3d6b8] mb-1">
+                            Sexo
+                          </span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDinoSex(product.id, 'Macho')}
+                              className={`text-xs !py-1.5 !px-2 ${
+                                selection.sex === 'Macho' ? 'btn-gold' : 'btn-secondary'
+                              }`}
+                            >
+                              Macho
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDinoSex(product.id, 'Fêmea')}
+                              className={`text-xs !py-1.5 !px-2 ${
+                                selection.sex === 'Fêmea' ? 'btn-gold' : 'btn-secondary'
+                              }`}
+                            >
+                              Fêmea
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-center text-[#f0d99e] bg-[#282419] border border-[#665637] rounded-lg py-1.5 px-2">
+                          Casal: 1 Macho + 1 Fêmea
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => addToCart(product)}
-                  disabled={
-                    outOfStock ||
-                    insufficientForOption ||
-                    (!isDino && inCart >= product.stock)
-                  }
+                  disabled={outOfStock || (!isDino && inCart >= product.stock)}
                   className="btn-gold w-full mt-3.5 flex items-center justify-center gap-1.5 text-sm"
                 >
                   <Plus className="w-4 h-4" />
-                  {inCart > 0
-                    ? isDino
-                      ? `Selecionado: ${cartEntry?.dinoOption}`
-                      : `No pedido (${inCart})`
+                  {isDino
+                    ? sameSelectionInCart
+                      ? `Ver no pedido`
+                      : cartEntry
+                      ? 'Atualizar pedido'
+                      : 'Adicionar ao pedido'
+                    : inCart > 0
+                    ? `No pedido (${inCart})`
                     : 'Adicionar ao pedido'}
                 </button>
               </article>
@@ -377,6 +478,7 @@ export function Store() {
 
       {totalItemsInCart > 0 && (
         <button
+          type="button"
           onClick={() => setIsCartOpen(true)}
           className="fixed bottom-5 right-5 z-40 btn-gold !px-5 !py-3.5 shadow-2xl flex items-center gap-2.5"
         >
@@ -394,6 +496,7 @@ export function Store() {
                 Finalizar pedido
               </h2>
               <button
+                type="button"
                 onClick={() => {
                   setIsCartOpen(false);
                   setOrderSuccess(false);
@@ -425,6 +528,7 @@ export function Store() {
                 </a>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setOrderSuccess(false);
                     setIsCartOpen(false);
@@ -438,31 +542,31 @@ export function Store() {
             ) : (
               <>
                 <div className="flex-1 overflow-y-auto py-4 space-y-2">
-                  {cart.map(({ product, quantity, dinoOption }) => (
-                    <div
-                      key={product.id}
-                      className="flex items-center justify-between gap-3 border-b border-[#3a392f] py-2.5 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-[#f6f0e2] truncate">
-                          {quantity} × {product.name}
-                        </div>
-                        {dinoOption && (
-                          <div className="text-xs text-[#f0d99e] font-semibold">
-                            Opção: {dinoOption}
-                          </div>
-                        )}
-                        <div className="text-xs text-[#d5b36b] font-bold">
-                          {(product.price * quantity).toLocaleString('pt-BR')}{' '}
-                          {product.currency}
-                        </div>
-                      </div>
+                  {cart.map(({ product, quantity, dinoSex }) => {
+                    const isDino = isDinoProduct(product);
+                    const maxAllowed = isDino
+                      ? Math.min(2, product.stock)
+                      : product.stock;
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {/* Botões + e - aparecem apenas para itens que não são Dinos */}
-                        {product.category !== 'Dinos' && (
-                          <>
+                    return (
+                      <div
+                        key={product.id}
+                        className="border-b border-[#3a392f] py-3 space-y-2 text-sm"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#f6f0e2] truncate">
+                              {quantity} × {product.name}
+                            </div>
+                            <div className="text-xs text-[#d5b36b] font-bold">
+                              {(product.price * quantity).toLocaleString('pt-BR')}{' '}
+                              {product.currency}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
+                              type="button"
                               onClick={() => updateCartQty(product.id, -1)}
                               className="btn-secondary !p-1.5"
                             >
@@ -472,26 +576,63 @@ export function Store() {
                               {quantity}
                             </span>
                             <button
+                              type="button"
+                              disabled={quantity >= maxAllowed}
                               onClick={() => updateCartQty(product.id, 1)}
-                              className="btn-secondary !p-1.5"
+                              className="btn-secondary !p-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
-                          </>
-                        )}
-                        <button
-                          onClick={() => removeFromCart(product.id)}
-                          className="text-[#b8b3a5] hover:text-red-400 p-1 ml-1 cursor-pointer"
-                          title="Remover do pedido"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                            <button
+                              type="button"
+                              onClick={() => removeFromCart(product.id)}
+                              className="text-[#b8b3a5] hover:text-red-400 p-1 ml-1 cursor-pointer"
+                              title="Remover do pedido"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isDino &&
+                          (quantity === 1 ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs text-[#b8b3a5]">Sexo:</span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartDinoSex(product.id, 'Macho')}
+                                className={`text-xs !py-1 !px-2.5 ${
+                                  (dinoSex || 'Macho') === 'Macho'
+                                    ? 'btn-gold'
+                                    : 'btn-secondary'
+                                }`}
+                              >
+                                Macho
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateCartDinoSex(product.id, 'Fêmea')}
+                                className={`text-xs !py-1 !px-2.5 ${
+                                  dinoSex === 'Fêmea' ? 'btn-gold' : 'btn-secondary'
+                                }`}
+                              >
+                                Fêmea
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-[#f0d99e] font-semibold">
+                              Casal (1 Macho + 1 Fêmea)
+                            </div>
+                          ))}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                <form onSubmit={handleCheckout} className="border-t border-[#3a392f] pt-4 space-y-3">
+                <form
+                  onSubmit={handleCheckout}
+                  className="border-t border-[#3a392f] pt-4 space-y-3"
+                >
                   <div>
                     <label className="block text-[13px] font-semibold text-[#e3d6b8] mb-1.5 flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-[#d5b36b]" />
@@ -508,7 +649,7 @@ export function Store() {
                   </div>
 
                   <div className="ancestral-notice">
-                    Limite de até 2 dinos por espécie (1 Macho, 1 Fêmea ou 1 Casal). Ao confirmar, o estoque será reservado e o WhatsApp abrirá com o resumo.
+                    Dinos têm limite de 1 unidade (Macho ou Fêmea) ou 2 unidades (Casal). Ao confirmar, o estoque será reservado e o WhatsApp abrirá com o resumo.
                   </div>
 
                   <button
